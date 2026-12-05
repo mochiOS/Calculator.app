@@ -17,7 +17,7 @@ impl App for CalculatorApp {
         }
     }
     fn window(&self) -> WindowOptions {
-        WindowOptions::new("Calculator")
+        WindowOptions::new(self.view.language().text("Calculator", "計算機"))
             .size(360.0, 540.0)
             .resizable(true)
     }
@@ -25,7 +25,7 @@ impl App for CalculatorApp {
         if window == appcore::viewkit::app::WindowId::PRIMARY {
             self.window()
         } else {
-            WindowOptions::new("Calculator History")
+            WindowOptions::new(self.view.language().text("Calculator History", "計算履歴"))
                 .size(340.0, 500.0)
                 .resizable(true)
         }

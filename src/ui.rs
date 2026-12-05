@@ -5,6 +5,7 @@ use crate::{
     history::{self, History},
     preferences, units,
 };
+use appcore::localization::Language;
 use appcore::prelude::*;
 use appcore::viewkit::app::WindowId;
 use appcore::viewkit::draw_command::DrawCommand;
@@ -83,6 +84,7 @@ struct KeyButton {
     button: Button,
 }
 struct Core {
+    language: Language,
     model: RefCell<Model>,
     path: Option<PathBuf>,
     action: Rc<Cell<Option<Action>>>,
@@ -153,7 +155,14 @@ fn action_button(label: &str, action: Action, pending: &Rc<Cell<Option<Action>>>
         .size(ButtonSize::Small)
         .on_click(move || pending.set(Some(action)))
 }
-fn pickers(model: &Model, action: &Rc<Cell<Option<Action>>>) -> Pickers {
+fn bit_label(language: Language, bits: u32) -> String {
+    match language {
+        Language::English => format!("{bits} bit"),
+        Language::Japanese => format!("{bits} ビット"),
+    }
+}
+
+fn pickers(model: &Model, action: &Rc<Cell<Option<Action>>>, language: Language) -> Pickers {
     let mut base = Picker::new(match model.settings.base {
         2 => "BIN",
         8 => "OCT",
@@ -164,26 +173,32 @@ fn pickers(model: &Model, action: &Rc<Cell<Option<Action>>>) -> Pickers {
         let pending = action.clone();
         base = base.option(label, move || pending.set(Some(Action::Base(n))));
     }
-    let mut bits = Picker::new(format!("{} bit", model.settings.bits));
+    let mut bits = Picker::new(bit_label(language, model.settings.bits));
     for n in [8, 16, 32, 64] {
         let pending = action.clone();
-        bits = bits.option(format!("{n} bit"), move || {
+        bits = bits.option(bit_label(language, n), move || {
             pending.set(Some(Action::Bits(n)))
         });
     }
-    let mut category = Picker::new(units::CATEGORIES[model.category].name);
+    let mut category = Picker::new(units::CATEGORIES[model.category].label(language));
     for (i, c) in units::CATEGORIES.iter().enumerate() {
         let pending = action.clone();
-        category = category.option(c.name, move || pending.set(Some(Action::Category(i))));
+        category = category.option(c.label(language), move || {
+            pending.set(Some(Action::Category(i)))
+        });
     }
     let entries = units::CATEGORIES[model.category].units;
-    let mut from = Picker::new(entries[model.from].name);
-    let mut to = Picker::new(entries[model.to].name);
+    let mut from = Picker::new(entries[model.from].label(language));
+    let mut to = Picker::new(entries[model.to].label(language));
     for (i, unit) in entries.iter().enumerate() {
         let pending = action.clone();
-        from = from.option(unit.name, move || pending.set(Some(Action::From(i))));
+        from = from.option(unit.label(language), move || {
+            pending.set(Some(Action::From(i)))
+        });
         let pending = action.clone();
-        to = to.option(unit.name, move || pending.set(Some(Action::To(i))));
+        to = to.option(unit.label(language), move || {
+            pending.set(Some(Action::To(i)))
+        });
     }
     Pickers {
         base,
@@ -273,6 +288,7 @@ fn keys(
     model: &Model,
     action: &Rc<Cell<Option<Action>>>,
     states: &[ButtonInteractionState],
+    language: Language,
 ) -> Vec<KeyButton> {
     key_specs(model.settings.mode)
         .into_iter()
@@ -297,6 +313,11 @@ fn keys(
                 } else {
                     label
                 };
+            let label = match a {
+                Action::Back => language.text(label, "削除"),
+                Action::Copy => language.text(label, "コピー"),
+                _ => label,
+            };
             let pending = action.clone();
             let mut button = Button::with_interaction_and_label(
                 states.get(i).cloned().unwrap_or_default(),
@@ -331,10 +352,14 @@ fn keys(
             })
             .enabled(enabled);
             if matches!(a, Action::Back) {
-                button = button.accessibility_label("Delete previous character");
+                button = button.accessibility_label(
+                    language.text("Delete previous character", "前の文字を削除"),
+                );
             }
             if matches!(a, Action::Negate) {
-                button = button.accessibility_label("Change sign of current number");
+                button = button.accessibility_label(
+                    language.text("Change sign of current number", "数値の符号を反転"),
+                );
             }
             KeyButton { button }
         })
@@ -353,9 +378,14 @@ impl CalculatorView {
             }
             Err(error) => (None, Mode::Standard, Some(error)),
         };
-        Self::with_preferences(path, mode, error)
+        Self::with_preferences(path, mode, error, Language::current())
     }
-    fn with_preferences(path: Option<PathBuf>, mode: Mode, error: Option<String>) -> Self {
+    fn with_preferences(
+        path: Option<PathBuf>,
+        mode: Mode,
+        error: Option<String>,
+        language: Language,
+    ) -> Self {
         let (saved_history, history_error) = match path.as_ref().map(|p| history::load(p)) {
             Some(Ok(entries)) => (entries, None),
             Some(Err(e)) => (vec![], Some(e)),
@@ -398,20 +428,29 @@ impl CalculatorView {
             .bordered(false);
         let degrees = State::new(0);
         let angle = SegmentedControl::new(degrees.binding())
-            .item(0, "Degrees")
-            .item(1, "Radians");
+            .item(0, language.text("Degrees", "度"))
+            .item(1, language.text("Radians", "ラジアン"));
         let signed = State::new(false);
-        let signed_control = Checkbox::new(signed.binding()).label("Signed");
-        let pickers = RefCell::new(pickers(&model, &action));
-        let keys = RefCell::new(keys(&model, &action, &[]));
-        let copy = action_button("Back", Action::Back, &action).style(ButtonStyle::Ghost);
-        let history = action_button("History", Action::History, &action).style(ButtonStyle::Ghost);
-        let default_mode = action_button("More", Action::More, &action).style(ButtonStyle::Ghost);
-        let clear_history =
-            action_button("Clear History", Action::ClearHistory, &action).style(ButtonStyle::Ghost);
-        let swap = action_button("Swap", Action::Swap, &action);
+        let signed_control =
+            Checkbox::new(signed.binding()).label(language.text("Signed", "符号付き"));
+        let pickers = RefCell::new(pickers(&model, &action, language));
+        let keys = RefCell::new(keys(&model, &action, &[], language));
+        let copy = action_button(language.text("Back", "削除"), Action::Back, &action)
+            .style(ButtonStyle::Ghost);
+        let history = action_button(language.text("History", "履歴"), Action::History, &action)
+            .style(ButtonStyle::Ghost);
+        let default_mode = action_button(language.text("More", "その他"), Action::More, &action)
+            .style(ButtonStyle::Ghost);
+        let clear_history = action_button(
+            language.text("Clear History", "履歴を消去"),
+            Action::ClearHistory,
+            &action,
+        )
+        .style(ButtonStyle::Ghost);
+        let swap = action_button(language.text("Swap", "入れ替え"), Action::Swap, &action);
         Self {
             core: Rc::new(Core {
+                language,
                 model: RefCell::new(model),
                 path,
                 action,
@@ -445,9 +484,21 @@ impl CalculatorView {
             history_only: false,
         }
     }
+    pub(super) fn language(&self) -> Language {
+        self.core.language
+    }
+    fn mode_label(&self, mode: Mode) -> &'static str {
+        let japanese = match mode {
+            Mode::Standard => "標準",
+            Mode::Scientific => "関数電卓",
+            Mode::Convert => "単位変換",
+            Mode::Programmer => "プログラマー",
+        };
+        self.language().text(mode.label(), japanese)
+    }
     fn refresh_controls(&self) {
         let model = self.core.model.borrow();
-        *self.core.pickers.borrow_mut() = pickers(&model, &self.core.action);
+        *self.core.pickers.borrow_mut() = pickers(&model, &self.core.action, self.language());
         drop(model);
         self.refresh_keys();
     }
@@ -460,7 +511,7 @@ impl CalculatorView {
             .iter()
             .map(|key| key.button.interaction().clone())
             .collect();
-        *self.core.keys.borrow_mut() = keys(&model, &self.core.action, &states);
+        *self.core.keys.borrow_mut() = keys(&model, &self.core.action, &states, self.language());
     }
     fn current_settings(&self) -> Settings {
         let mut settings = self.core.model.borrow().settings;
@@ -669,38 +720,90 @@ impl CalculatorView {
     }
     fn show_menu(&self, position: Point, row: Option<usize>, context: &mut EventContext<'_>) {
         let mut options = vec![
-            ("Undo", Action::Undo),
-            ("Redo", Action::Redo),
-            ("Copy Result", Action::Copy),
-            ("Copy Expression", Action::CopyExpression),
-            ("Clear All", Action::Clear),
-            ("Use This Mode at Startup", Action::SetDefault),
+            (self.language().text("Undo", "元に戻す"), Action::Undo),
+            (self.language().text("Redo", "やり直す"), Action::Redo),
+            (
+                self.language().text("Copy Result", "結果をコピー"),
+                Action::Copy,
+            ),
+            (
+                self.language().text("Copy Expression", "数式をコピー"),
+                Action::CopyExpression,
+            ),
+            (
+                self.language().text("Clear All", "すべてクリア"),
+                Action::Clear,
+            ),
+            (
+                self.language()
+                    .text("Use This Mode at Startup", "起動時にこのモードを表示"),
+                Action::SetDefault,
+            ),
         ];
         if let Some(row) = row {
             options = vec![
-                ("Copy Expression", Action::CopyHistory(row, false)),
-                ("Copy Result", Action::CopyHistory(row, true)),
-                ("Delete Calculation", Action::Delete(row)),
+                (
+                    self.language().text("Copy Expression", "数式をコピー"),
+                    Action::CopyHistory(row, false),
+                ),
+                (
+                    self.language().text("Copy Result", "結果をコピー"),
+                    Action::CopyHistory(row, true),
+                ),
+                (
+                    self.language().text("Delete Calculation", "計算を削除"),
+                    Action::Delete(row),
+                ),
             ];
         } else {
             options.extend([
-                ("Previous Answer", Action::Insert("Ans")),
-                ("Open Parenthesis", Action::Insert("(")),
-                ("Close Parenthesis", Action::Insert(")")),
+                (
+                    self.language().text("Previous Answer", "前回の結果"),
+                    Action::Insert("Ans"),
+                ),
+                (
+                    self.language().text("Open Parenthesis", "開き括弧"),
+                    Action::Insert("("),
+                ),
+                (
+                    self.language().text("Close Parenthesis", "閉じ括弧"),
+                    Action::Insert(")"),
+                ),
             ]);
             if self.current_settings().mode != Mode::Programmer {
-                options.push(("Reciprocal", Action::Reciprocal));
+                options.push((
+                    self.language().text("Reciprocal", "逆数"),
+                    Action::Reciprocal,
+                ));
             }
             if self.current_settings().mode == Mode::Scientific {
                 options.extend([
-                    ("Inverse sine", Action::Function("asin")),
-                    ("Inverse cosine", Action::Function("acos")),
-                    ("Inverse tangent", Action::Function("atan")),
-                    ("Exponential", Action::Function("exp")),
-                    ("Absolute value", Action::Function("abs")),
-                    ("Square", Action::Square),
-                    ("Power", Action::Insert("^")),
-                    ("Factorial", Action::Insert("!")),
+                    (
+                        self.language().text("Inverse sine", "逆正弦"),
+                        Action::Function("asin"),
+                    ),
+                    (
+                        self.language().text("Inverse cosine", "逆余弦"),
+                        Action::Function("acos"),
+                    ),
+                    (
+                        self.language().text("Inverse tangent", "逆正接"),
+                        Action::Function("atan"),
+                    ),
+                    (
+                        self.language().text("Exponential", "指数関数"),
+                        Action::Function("exp"),
+                    ),
+                    (
+                        self.language().text("Absolute value", "絶対値"),
+                        Action::Function("abs"),
+                    ),
+                    (self.language().text("Square", "二乗"), Action::Square),
+                    (self.language().text("Power", "累乗"), Action::Insert("^")),
+                    (
+                        self.language().text("Factorial", "階乗"),
+                        Action::Insert("!"),
+                    ),
                     ("π", Action::Insert("pi")),
                     ("e", Action::Insert("e")),
                 ]);
@@ -803,7 +906,7 @@ impl CalculatorView {
                         .enumerate()
                         .map(|(i, mode)| ContextMenuItem {
                             command_id: i as u32,
-                            label: mode.label().into(),
+                            label: self.mode_label(mode).into(),
                             enabled: true,
                             checked: mode == self.current_settings().mode,
                             destructive: false,
@@ -899,7 +1002,11 @@ impl CalculatorView {
                     let mut model = self.core.model.borrow_mut();
                     match preferences::copy(&value) {
                         Ok(()) => {
-                            model.status = Some("Result copied".into());
+                            model.status = Some(
+                                self.language()
+                                    .text("Result copied", "結果をコピーしました")
+                                    .into(),
+                            );
                             model.error = None;
                         }
                         Err(error) => model.error = Some(error),
@@ -923,7 +1030,10 @@ impl CalculatorView {
                     position: frames.keys.origin,
                     items: vec![ContextMenuItem {
                         command_id: 0,
-                        label: "Delete All Calculations?".into(),
+                        label: self
+                            .language()
+                            .text("Delete All Calculations?", "計算履歴をすべて削除しますか？")
+                            .into(),
                         enabled: true,
                         checked: false,
                         destructive: true,
@@ -964,8 +1074,14 @@ impl CalculatorView {
                 .ok();
                 let mut model = self.core.model.borrow_mut();
                 if !self.core.input.value().is_empty() && parsed.is_none() {
-                    model.error =
-                        Some("Finish the expression before changing base or word size".into());
+                    model.error = Some(
+                        self.language()
+                            .text(
+                                "Finish the expression before changing base or word size",
+                                "数式を完成させてから、基数やビット幅を変更してください",
+                            )
+                            .into(),
+                    );
                     context.request_redraw_in(frames.bounds);
                     return;
                 }
@@ -1035,7 +1151,14 @@ impl CalculatorView {
                 match result {
                     Ok(()) => {
                         model.start_mode = mode;
-                        model.status = Some(format!("{} will open at startup", mode.label()));
+                        model.status = Some(match self.language() {
+                            Language::English => {
+                                format!("{} will open at startup", self.mode_label(mode))
+                            }
+                            Language::Japanese => {
+                                format!("起動時は「{}」を表示します", self.mode_label(mode))
+                            }
+                        });
                         model.error = None;
                     }
                     Err(error) => model.error = Some(error),
@@ -1571,9 +1694,13 @@ impl CalculatorView {
                     .alignment(StackAlignment::Stretch)
                     .gap(StackGap::ExtraSmall)
                     .child(
-                        Text::caption(format!("{} · {}", entry.settings.mode.label(), entry.input))
-                            .single_line(true)
-                            .tone(TextTone::Secondary),
+                        Text::caption(format!(
+                            "{} · {}",
+                            self.mode_label(entry.settings.mode),
+                            entry.input
+                        ))
+                        .single_line(true)
+                        .tone(TextTone::Secondary),
                     )
                     .child(
                         Text::body_emphasized(entry.result.display(entry.settings))
@@ -1595,13 +1722,47 @@ mod tests {
     use appcore::viewkit::typography::TextMeasurer;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    #[test]
+    fn main_window_draws_toolbar_labels_in_both_system_languages() {
+        for (language, mode, history) in [
+            (Language::English, "Standard", "History"),
+            (Language::Japanese, "標準", "履歴"),
+        ] {
+            let view = CalculatorView::with_preferences(None, Mode::Standard, None, language);
+            let bounds = Fixture::bounds();
+            let theme = Theme::current();
+            let mut text = TextMeasurer::new();
+            let mut list = DisplayList::new();
+            view.paint(
+                bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+            );
+            for label in [mode, history] {
+                assert!(
+                    list.commands().iter().any(|draw| {
+                        matches!(draw, DrawCommand::DrawText { command } if command.text == label
+                        && command.bounds.origin.x >= 0.0 && command.bounds.size.width > 0.0
+                        && command.bounds.origin.x + command.bounds.size.width <= bounds.size.width)
+                    }),
+                    "{label} is missing from the visible calculator toolbar"
+                );
+            }
+            assert_eq!(Mode::parse(Mode::Standard.label()), Some(Mode::Standard));
+        }
+    }
+
     struct Fixture {
         view: CalculatorView,
     }
     impl Fixture {
         fn new() -> Self {
             Self {
-                view: CalculatorView::with_preferences(None, Mode::Standard, None),
+                view: CalculatorView::with_preferences(
+                    None,
+                    Mode::Standard,
+                    None,
+                    Language::English,
+                ),
             }
         }
         fn bounds() -> Rect {
@@ -1718,7 +1879,7 @@ mod tests {
     fn native_toolbar_fits_compact_windows_and_mode_menu_preserves_start_preference() {
         for mode in Mode::ALL {
             for width in [240.0, 280.0, 360.0, 600.0] {
-                let view = CalculatorView::with_preferences(None, mode, None);
+                let view = CalculatorView::with_preferences(None, mode, None, Language::English);
                 let theme = Theme::LIGHT;
                 let frames = Frames::new(Rect::new(0.0, 0.0, width, 540.0), &theme, mode);
                 let mut text = TextMeasurer::new();
@@ -1951,7 +2112,12 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join("mode");
         let f = Fixture {
-            view: CalculatorView::with_preferences(Some(path.clone()), Mode::Standard, None),
+            view: CalculatorView::with_preferences(
+                Some(path.clone()),
+                Mode::Standard,
+                None,
+                Language::English,
+            ),
         };
         f.mode('2');
         assert!(!path.exists());
@@ -2050,7 +2216,12 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join("mode");
         let f = Fixture {
-            view: CalculatorView::with_preferences(Some(path.clone()), Mode::Standard, None),
+            view: CalculatorView::with_preferences(
+                Some(path.clone()),
+                Mode::Standard,
+                None,
+                Language::English,
+            ),
         };
         f.type_text("1/3");
         f.enter();
@@ -2058,7 +2229,12 @@ mod tests {
         f.type_text("3");
         f.enter();
         assert_eq!(f.result(), "1");
-        let restored = CalculatorView::with_preferences(Some(path.clone()), Mode::Standard, None);
+        let restored = CalculatorView::with_preferences(
+            Some(path.clone()),
+            Mode::Standard,
+            None,
+            Language::English,
+        );
         assert_eq!(restored.core.model.borrow().history.len(), 2);
         assert_eq!(
             restored.core.model.borrow().history[1].result,
@@ -2086,7 +2262,12 @@ mod tests {
         assert!(history::load(&path).unwrap().is_empty());
         std::fs::write(path.with_file_name("history-v1"), b"damaged").unwrap();
         let bad = Fixture {
-            view: CalculatorView::with_preferences(Some(path.clone()), Mode::Standard, None),
+            view: CalculatorView::with_preferences(
+                Some(path.clone()),
+                Mode::Standard,
+                None,
+                Language::English,
+            ),
         };
         bad.type_text("2+2");
         bad.enter();
