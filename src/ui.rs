@@ -1451,6 +1451,13 @@ impl View for CalculatorView {
         event: &ViewEvent,
         context: &mut EventContext<'_>,
     ) -> EventResult {
+        // Native key events can be followed by their control-character text.
+        // The key has already been handled; this text cannot edit an operand.
+        if let ViewEvent::TextInput { text } = event
+            && text.chars().all(char::is_control)
+        {
+            return EventResult::Ignored;
+        }
         let mode = self.core.model.borrow().settings.mode;
         let mut frames = Frames::new(bounds, context.theme(), mode);
         if self.history_only {
@@ -1862,6 +1869,31 @@ mod tests {
         f.enter();
         assert_eq!(f.result(), "70");
     }
+    #[test]
+    fn native_enter_keeps_the_result_after_its_text_event() {
+        let f = Fixture::new();
+        for text in ["9", "-", "4"] {
+            f.type_text(text);
+        }
+        f.enter();
+        assert_eq!(f.result(), "5");
+
+        // mochiOS sends the key event followed by its control character.
+        for text in ["\n", "\t", "\r\n"] {
+            f.type_text(text);
+            assert_eq!(f.view.core.input.value(), "9-4", "control text erased the calculation");
+            assert_eq!(f.result(), "5");
+            assert_eq!(f.view.core.model.borrow().history.len(), 1);
+        }
+
+        f.type_text("-");
+        f.type_text("1");
+        f.enter();
+        f.type_text("\n");
+        assert_eq!(f.result(), "4");
+        assert_eq!(f.view.core.model.borrow().history.len(), 2);
+    }
+
     #[test]
     fn typing_returns_to_the_expression_after_toolbar_focus() {
         let f = Fixture::new();
