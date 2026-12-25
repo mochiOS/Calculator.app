@@ -18,7 +18,7 @@ impl App for CalculatorApp {
     }
     fn window(&self) -> WindowOptions {
         WindowOptions::new(self.view.language().text("Calculator", "計算機"))
-            .size(360.0, 540.0)
+            .size_profile(appcore::viewkit::app::WindowProfile::Keypad)
             .resizable(true)
     }
     fn window_for(&self, window: appcore::viewkit::app::WindowId) -> WindowOptions {
@@ -26,7 +26,7 @@ impl App for CalculatorApp {
             self.window()
         } else {
             WindowOptions::new(self.view.language().text("Calculator History", "計算履歴"))
-                .size(340.0, 500.0)
+                .size_profile(appcore::viewkit::app::WindowProfile::History)
                 .resizable(true)
         }
     }
